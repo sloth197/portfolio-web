@@ -98,7 +98,7 @@ function ProjectShowcaseMedia({
   const currentSrc = isGif ? (isHovered ? animatedSrc : (posterSrc ?? src)) : src;
 
   if (!isGif) {
-    return <NextImage className="project-showcase-media" src={currentSrc} alt={alt} fill sizes="(max-width: 640px) 112px, 220px" />;
+    return <NextImage className="project-showcase-media" src={currentSrc} alt={alt} fill loading={loading} sizes="(max-width: 560px) 100vw, (max-width: 900px) 50vw, 33vw" />;
   }
 
   // GIFs need a normal image element so the animated source can be restarted on hover.

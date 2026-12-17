@@ -27,6 +27,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -36,6 +37,13 @@ public class ProjectAssetService {
 
     private static final Logger log = LoggerFactory.getLogger(ProjectAssetService.class);
     private static final Duration STORAGE_REQUEST_TIMEOUT = Duration.ofSeconds(60);
+    private static final int IMAGE_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+    private static final int IMAGE_CACHE_MAX_ENTRY_BYTES = 8 * 1024 * 1024;
+    private static final long IMAGE_CACHE_TTL_NANOS = Duration.ofMinutes(5).toNanos();
+
+    private record CachedImage(byte[] bytes, String contentType, long expiresAt) {}
+    private final LinkedHashMap<String, CachedImage> imageCache = new LinkedHashMap<>(16, 0.75f, true);
+    private long imageCacheBytes;
 
     private final ProjectRepository projectRepository;
     private final ProjectAssetRepository projectAssetRepository;
@@ -62,7 +70,8 @@ public class ProjectAssetService {
         this.projectRepository = projectRepository;
         this.projectAssetRepository = projectAssetRepository;
         this.uploadRoot = Path.of(uploadDir).toAbsolutePath().normalize();
-        this.httpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build();
+        this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
+                .followRedirects(HttpClient.Redirect.NORMAL).build();
         this.supabaseServiceRoleKey = normalizeBlankToNull(supabaseServiceRoleKey);
         this.uploadProvider = resolveUploadProvider(uploadProvider, supabaseUrl, supabaseBucket, this.supabaseServiceRoleKey);
         this.supabaseObjectBaseUrl = this.uploadProvider == UploadProvider.SUPABASE
@@ -261,8 +270,16 @@ public class ProjectAssetService {
     }
 
     private AssetFile loadAssetFromSupabase(String storedName, boolean inline, String originalName, String contentType) {
+        if (inline) {
+            CachedImage cached = getCachedImage(storedName);
+            if (cached != null) {
+                return new AssetFile(new ByteArrayResource(cached.bytes()), originalName,
+                        normalizeBlankToNull(contentType) != null ? contentType : cached.contentType(), true);
+            }
+        }
         String objectUrl = buildSupabaseObjectUrl(storedName);
         HttpRequest request = supabaseRequestBuilder(objectUrl)
+                .timeout(Duration.ofSeconds(20))
                 .GET()
                 .build();
 
@@ -279,8 +296,35 @@ public class ProjectAssetService {
             resolvedContentType = response.headers().firstValue("Content-Type").orElse(null);
         }
 
+        if (inline) {
+            cacheImage(storedName, response.body(), resolvedContentType);
+        }
         Resource resource = new ByteArrayResource(response.body());
         return new AssetFile(resource, originalName, resolvedContentType, inline);
+    }
+
+    private synchronized CachedImage getCachedImage(String name) {
+        CachedImage image = imageCache.get(name);
+        if (image != null && System.nanoTime() - image.expiresAt() >= 0) {
+            invalidateCachedImage(name);
+            return null;
+        }
+        return image;
+    }
+
+    private synchronized void cacheImage(String name, byte[] bytes, String contentType) {
+        if (bytes.length > IMAGE_CACHE_MAX_ENTRY_BYTES) return;
+        invalidateCachedImage(name);
+        while (imageCacheBytes + bytes.length > IMAGE_CACHE_MAX_BYTES && !imageCache.isEmpty()) {
+            invalidateCachedImage(imageCache.keySet().iterator().next());
+        }
+        imageCache.put(name, new CachedImage(bytes, contentType, System.nanoTime() + IMAGE_CACHE_TTL_NANOS));
+        imageCacheBytes += bytes.length;
+    }
+
+    private synchronized void invalidateCachedImage(String name) {
+        CachedImage removed = imageCache.remove(name);
+        if (removed != null) imageCacheBytes -= removed.bytes().length;
     }
 
     private static String normalizeStoredName(String storedName) {
@@ -356,6 +400,7 @@ public class ProjectAssetService {
     }
 
     private void deleteStoredAssetQuietly(String storedName) {
+        invalidateCachedImage(storedName);
         if (uploadProvider == UploadProvider.SUPABASE) {
             deleteSupabaseObjectQuietly(storedName);
             return;

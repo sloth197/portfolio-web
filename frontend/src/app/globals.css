@@ -4749,5 +4749,32 @@ html[data-document-hidden] *::after {
   .editorial-hero-description { font-size: .84rem; }
 }
 
+@media (max-width: 560px) {
+  .site-header.editorial-header .editorial-header-inner {
+    display: grid !important;
+    grid-template-areas: "brand actions" "nav nav";
+    grid-template-columns: 1fr auto;
+    height: auto !important;
+    min-height: 0 !important;
+    gap: 0 12px !important;
+    padding-top: 4px !important;
+  }
+  .site-header.editorial-header .editorial-brand { grid-area: brand; }
+  .site-header.editorial-header .site-header-actions { grid-area: actions; }
+  .site-header.editorial-header .editorial-nav {
+    grid-area: nav;
+    gap: 12px !important;
+    font-size: .875rem !important;
+    flex-wrap: wrap;
+  }
+  .site-header.editorial-header .editorial-nav a,
+  .site-header.editorial-header .header-login-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding-inline: 8px;
+  }
+}
+
 
 
